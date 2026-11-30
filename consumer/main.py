@@ -4,6 +4,8 @@ Consumer: reads swipes from Kafka and detects fraud pattern 1, impossible travel
 Each suspected case is logged and written to the fraud-alerts topic. At EOS an EOS marker is written
 to fraud-alerts after the last alert. The alert sender (sender.py) runs as a thread in this process,
 reads fraud-alerts with its own consumer group, POSTs alerts to the grader, and then POSTs /submit.
+The note parser (notes.py) runs as another thread and uses an LLM to read cardholder notes, so
+shared cards (a second user in another city) are not alerted on.
 A running count is logged every REPORT_EVERY seconds.
 
 Poll loop adapted from ds3022 06_kafka/bluesky/bluesky-consumer.py; Redis TTLs from 07_redis/basics.py;
@@ -13,7 +15,10 @@ Messages are handled in small batches so each batch needs only a few Redis round
 Redis keys:
   seen:{txn_id}      dedup marker, SET NX, expires after DEDUP_TTL real seconds
   travel:{card_id}   sorted set of in-person swipes, score = event_time (ms), member = txn_id
-  geo:{card_id}      GEO set of the same swipes (member = txn_id), used for GEODIST
+  geo:{card_id}      GEO set of the same swipes (member = txn_id), used for GEODIST; the note
+                     parser also adds note cities here (member = note:{note_id})
+  notes:{card_id}    travel notes parsed by the LLM (notes.py): city and dates
+  note_pending:{id}  set while a card's note is being parsed; that card's suspects are held
   alerts:{card_id}   sorted set of this card's alert times (ms); a new alert within
                      SUPPRESS_MS of an earlier one is the same incident and is not sent
 """
@@ -30,6 +35,7 @@ import redis
 from quixstreams import Application
 from quixstreams.models import TopicConfig
 
+from notes import NoteParser
 from sender import AlertSender
 
 
@@ -45,14 +51,17 @@ SUPPRESS_MS = 2 * 60 * 60 * 1000  # one alert per card per 2 simulated hours (on
 DEDUP_TTL = 10 * 60               # real seconds; duplicates arrive within 5 simulated seconds
 KEY_TTL = 30 * 60                 # real seconds; backstop for travel:/geo:/alerts: keys (a round is ~19 min)
 MAX_SPEED_KMH = 900
+NOTE_RADIUS_KM = 100              # a swipe this close to a note's city matches the note
+HOLD_SECS = 10                    # real seconds to hold a suspect while its card's note is parsed
 BATCH_SIZE = 500                  # max messages per batch
 BATCH_WAIT = 0.5                  # max real seconds to fill a batch
 REPORT_EVERY = 10                 # real seconds between metrics log lines
 
 # Running totals, written by the main thread and read by the reporter thread
 stats = {"messages": 0, "swipes": 0, "in_person": 0, "duplicates": 0,
-         "suspected": 0, "suppressed": 0, "alerts_written": 0}
+         "suspected": 0, "suppressed": 0, "excused": 0, "alerts_written": 0}
 round_state = {"round_id": None}  # set from BOS; every alert carries it
+held_suspects = []                # suspects waiting (<= HOLD_SECS) for a note to finish parsing
 
 
 # One log file per run, e.g. logs/consumer-20261204-142000.log (./logs on the host, see docker-compose.yml)
@@ -76,7 +85,8 @@ def reporter():
         time.sleep(REPORT_EVERY)
         log(f"messages={stats['messages']} swipes={stats['swipes']} in_person={stats['in_person']} "
             f"duplicates={stats['duplicates']} suspected_travel={stats['suspected']} "
-            f"suppressed={stats['suppressed']} alerts_written={stats['alerts_written']}")
+            f"suppressed={stats['suppressed']} excused={stats['excused']} held={len(held_suspects)} "
+            f"alerts_written={stats['alerts_written']}")
 
 
 # ---------- Helpers ----------
@@ -174,8 +184,85 @@ def find_suspects(r, pairs):
         else:
             speed = km / hours
         if speed > MAX_SPEED_KMH:
-            suspects.append({"card_id": card_id, "txn_id": later[1], "ms": later[0], "speed": speed})
+            suspects.append({"card_id": card_id, "txn_id": later[1], "ms": later[0], "speed": speed,
+                             "earlier_txn": earlier[1], "earlier_ms": earlier[0]})
     return suspects
+
+
+def check_notes(r, suspects):
+    """
+    Decide which suspects a cardholder note explains (shared cards). Pipelines 4a and 4b.
+
+    A suspect is excused if EITHER swipe of the fast pair is within NOTE_RADIUS_KM of a travel
+    note's city and that swipe's date is within the note's dates. Either swipe, because the
+    return leg (remote -> home) has its later swipe at home.
+    While a card's note is still being parsed (note_pending), its suspects are held for up to
+    HOLD_SECS real seconds, then decided with whatever notes exist.
+
+    Returns (ready, excused, held): suspects to alert on, suspects explained by a note,
+    and suspects to check again on the next batch.
+    """
+    if not suspects:
+        return [], [], []
+    pipe = r.pipeline(transaction=False)
+    for s in suspects:
+        pipe.lrange(f"notes:{s['card_id']}", 0, -1)
+        pipe.exists(f"note_pending:{s['card_id']}")
+    results = pipe.execute()
+
+    now = time.time()
+    ready, held, to_measure = [], [], []
+    for i, s in enumerate(suspects):
+        notes, pending = [json.loads(n) for n in results[2 * i]], results[2 * i + 1]
+        s.setdefault("held_since", now)
+        if pending and now - s["held_since"] < HOLD_SECS:
+            held.append(s)
+        elif not notes:
+            ready.append(s)
+        else:
+            to_measure.append((s, notes))
+
+    # Distance from each note's city to each swipe of the pair (the city is in geo:{card_id})
+    pipe = r.pipeline(transaction=False)
+    checks = []
+    for s, notes in to_measure:
+        for n in notes:
+            for txn_id, ms in ((s["txn_id"], s["ms"]), (s["earlier_txn"], s["earlier_ms"])):
+                pipe.geodist(f"geo:{s['card_id']}", f"note:{n['note_id']}", txn_id, unit="km")
+                checks.append((s, n, to_iso(ms)[:10]))
+    distances = pipe.execute() if checks else []
+
+    explained = {}  # id(suspect) -> the note that explains it
+    for (s, n, swipe_date), km in zip(checks, distances):
+        if km is not None and km <= NOTE_RADIUS_KM and n["start"] <= swipe_date <= n["end"]:
+            explained.setdefault(id(s), n)
+
+    excused = []
+    for s, _ in to_measure:
+        if id(s) in explained:
+            s["note"] = explained[id(s)]
+            excused.append(s)
+        else:
+            ready.append(s)
+    return ready, excused, held
+
+
+def log_excused(excused):
+    """Log suspects that a cardholder note explains; they are not alerted on."""
+    for s in excused:
+        stats["excused"] += 1
+        n = s["note"]
+        log(f"EXCUSED impossible_travel card={s['card_id']} txn={s['txn_id']} "
+            f"event_time={to_iso(s['ms'])} note={n['note_id']} city={n['city']} {n['start']}..{n['end']}")
+
+
+def decide(r, producer, suspects):
+    """Check suspects (new ones plus any held ones) against notes, then alert on the rest."""
+    suspects = held_suspects + suspects
+    ready, excused, held = check_notes(r, suspects)
+    held_suspects[:] = held
+    log_excused(excused)
+    report_new_suspects(r, producer, ready)
 
 
 def write_alert(producer, alert, key):
@@ -186,7 +273,7 @@ def write_alert(producer, alert, key):
 def report_new_suspects(r, producer, suspects):
     """
     Send at most one alert per card per incident: skip a suspect if the card already has an
-    alert within SUPPRESS_MS (either side, since swipes arrive late). Pipelines 4 and 5.
+    alert within SUPPRESS_MS (either side, since swipes arrive late). Pipelines 5 and 6.
     """
     if not suspects:
         return
@@ -221,12 +308,16 @@ def report_new_suspects(r, producer, suspects):
     producer.flush()  # deliver this batch's alerts now so the sender sees them promptly
 
 
-def finish_round(producer, eos):
+def finish_round(r, producer, eos):
     """
     All swipes are processed: emit any final alerts, then write an EOS marker to fraud-alerts.
     The marker lands after every alert (one partition), so the sender knows detection is done.
-    Pattern 1 holds no pending state; later patterns flush their pending checks here.
+    Pattern 1's only pending state is suspects held for a note still being parsed: wait for them
+    (at most HOLD_SECS) and decide them first. Later patterns flush their pending checks here too.
     """
+    while held_suspects:
+        time.sleep(1)
+        decide(r, producer, [])
     marker = {"type": "EOS", "round_id": round_state["round_id"],
               "events_received": eos.get("events_received"), "total_events": eos.get("total_events")}
     write_alert(producer, marker, key=None)
@@ -255,23 +346,24 @@ def process_batch(r, producer, messages):
         swipes = drop_duplicates(r, swipes)
         stats["in_person"] += len(swipes)
     if swipes:
-        suspects = find_suspects(r, store_and_find_pairs(r, swipes))
-        report_new_suspects(r, producer, suspects)
+        decide(r, producer, find_suspects(r, store_and_find_pairs(r, swipes)))
+    elif held_suspects:
+        decide(r, producer, [])  # no new swipes, but held suspects may be ready
 
     # EOS is handled last, after every swipe in this batch has been checked
     if eos:
-        finish_round(producer, eos)
+        finish_round(r, producer, eos)
 
 
 # ---------- Main loop ----------
 
-def run_sender():
-    """Run the alert sender. If it crashes, stop the whole consumer so the failure is visible."""
+def run_thread(name, target):
+    """Run a helper thread (alert sender, note parser). If it crashes, stop the whole consumer."""
     try:
-        AlertSender(log).run()
+        target()
     except Exception:
         log(traceback.format_exc())
-        log("FATAL: alert sender crashed, exiting")
+        log(f"FATAL: {name} crashed, exiting")
         os._exit(1)
 
 
@@ -298,7 +390,8 @@ def run():
     )
     producer = make_producer(app)
     threading.Thread(target=reporter, daemon=True).start()
-    threading.Thread(target=run_sender, daemon=True).start()
+    threading.Thread(target=run_thread, args=("alert sender", AlertSender(log).run), daemon=True).start()
+    threading.Thread(target=run_thread, args=("note parser", NoteParser(log).run), daemon=True).start()
     log(f"consuming {TOPIC_NAME} from {KAFKA_BROKER}")
 
     with app.get_consumer() as consumer:
@@ -320,6 +413,8 @@ def run():
                 last_msg = msg
 
             if not batch:
+                if held_suspects:
+                    decide(r, producer, [])  # stream is quiet; still release held suspects on time
                 continue
             try:
                 process_batch(r, producer, batch)
