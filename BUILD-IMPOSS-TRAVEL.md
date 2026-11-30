@@ -2,16 +2,18 @@
 
 ## Components
 
-- **Consumer loop**: polls Kafka in batches and commits offsets per batch.
-- **Filter**: keeps in-person swipes and logs `BOS`/`EOS`.
-- **Dedup**: drops repeated `txn_id`s with `SET NX EX`.
-- **Per-card history**: stores swipes in event-time order (`travel:{card_id}` sorted set).
+\* = reusable in other fraud patterns.
+
+- **Consumer loop\***: polls Kafka in batches and commits offsets per batch.
+- **Filter\***: logs `BOS`/`EOS` and keeps matching events. Only the match rule (here, in-person swipes) changes per pattern.
+- **Dedup\***: drops repeated `txn_id`s with `SET NX EX`.
+- **Per-card history\***: stores events in event-time order in a sorted set. Other patterns can key it by card or merchant.
 - **Positions**: stores each swipe's lat/lon (`geo:{card_id}`).
 - **Neighbor lookup**: finds the swipes just before and just after the new one, so late swipes are handled.
 - **Speed rule**: uses `GEODIST` ÷ Δt and flags pairs over 900 km/h, or Δt = 0 with distance > 0.
-- **Suppression**: allows one alert per card within ±2 simulated hours (`alerts:{card_id}`).
-- **State bounds**: trims history to 12 simulated hours and sets real-time TTLs on every key.
-- **Logging**: prints running counts every 10 seconds and one `SUSPECTED` line per detection.
+- **Suppression\***: allows one alert per entity within ±N simulated hours (`alerts:{card_id}`).
+- **State bounds\***: trims history by simulated time and sets real-time TTLs on every key.
+- **Logging\***: prints running counts every 10 seconds and one `SUSPECTED` line per detection.
 
 ## Scope
 
