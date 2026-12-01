@@ -3,7 +3,7 @@
 ## Scope
 
 - `consumer/main.py` (detector): records `round_id` from `BOS`, writes each pattern 1 alert to `fraud-alerts`, and at `EOS` writes an `EOS` marker to `fraud-alerts` after the last alert.
-- `consumer/sender.py` (new): the `AlertSender` class consumes `fraud-alerts` and POSTs to the grader's `/alert`.
+- `consumer/alerts.py` (new): the `AlertSender` class consumes `fraud-alerts` and POSTs to the grader's `/alert`.
 - `consumer/requirements.txt`: adds `httpx`.
 - Not in scope yet: `POST /submit`. There is a TODO for it in `AlertSender.finish_round()`.
 
@@ -25,7 +25,7 @@
 
 | # | Question | Options | Decision |
 |---|---|---|---|
-| 1 | Where the sender runs | (a) separate `sender.py` with its own compose service vs. (b) a thread inside the `consumer` container | **(b) thread**, kept in its own module `sender.py` with its own Kafka consumer group |
+| 1 | Where the sender runs | (a) separate `alerts.py` with its own compose service vs. (b) a thread inside the `consumer` container | **(b) thread**, kept in its own module `alerts.py` with its own Kafka consumer group |
 | 2 | `fraud-alerts` topic | — | **1 partition, key = `card_id` (`merchant_id` later for pattern 4), 1-hour retention** |
 | 3 | Error replies | — | **4xx: log and drop, no retry. 429: log a warning and stop sending for the rest of the round** |
 | 4 | `EOS` handling | — | **Detectors finish any final alerts, then the EOS marker tells the sender to send the rest. `/submit` follows (next step)** |

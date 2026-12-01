@@ -152,7 +152,7 @@ These are instructions for a Claude Code session that builds the pattern 1 detec
 
 | Question | Options | Default |
 |---|---|---|
-| Where it runs | own compose service vs. thread in the `consumer` container | **thread**, in its own module `consumer/sender.py` with consumer group `alert-sender` |
+| Where it runs | own compose service vs. thread in the `consumer` container | **thread**, in its own module `consumer/alerts.py` with consumer group `alert-sender` |
 | Batching | one POST per alert vs. buffer and POST an array | **buffer; POST at most every 10 real seconds**, one `round_id` per request. Alerts are on time within 2 simulated hours, about 25 real seconds near round end |
 | Errors | — | **5xx / timeouts: retry up to 5 times with backoff. 4xx: log and drop. 429: stop sending for the round** |
 | Thread crash | — | log the traceback and exit the process (`os._exit(1)`), as the producer does |

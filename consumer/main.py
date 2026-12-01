@@ -2,7 +2,7 @@
 Consumer: reads swipes from Kafka and detects fraud pattern 1, impossible travel.
 
 Each suspected case is logged and written to the fraud-alerts topic. At EOS an EOS marker is written
-to fraud-alerts after the last alert. The alert sender (sender.py) runs as a thread in this process,
+to fraud-alerts after the last alert. The alert sender (alerts.py) runs as a thread in this process,
 reads fraud-alerts with its own consumer group, POSTs alerts to the grader, and then POSTs /submit.
 The note parser (notes.py) runs as another thread and uses an LLM to read cardholder notes, so
 shared cards (a second user in another city) are not alerted on.
@@ -36,7 +36,7 @@ from quixstreams import Application
 from quixstreams.models import TopicConfig
 
 from notes import NoteParser
-from sender import AlertSender
+from alerts import AlertSender
 
 
 KAFKA_BROKER = os.environ["KAFKA_BROKER"]  # set in docker-compose.yml, e.g. redpanda:9092
@@ -103,7 +103,7 @@ def to_iso(ms):
 
 def nearest(candidates, swipe, before):
     """
-    Pick the neighbour immediately before (or after) swipe in the card's history.
+    Pick the neighbor immediately before (or after) swipe in the card's history.
     Order is (event_time, txn_id), the same order Redis uses, so ties are handled consistently.
     """
     me = (swipe["ms"], swipe["txn_id"])
