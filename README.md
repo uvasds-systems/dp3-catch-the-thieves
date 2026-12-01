@@ -339,7 +339,7 @@ Notes are free text, so use a language model to pull out the city and dates. Onl
 Use a free hosted model from NVIDIA:
 
 - **Get a key.** Sign in at [build.nvidia.com](https://build.nvidia.com), open any model's page, and generate a free API key. Save it as `NVIDIA_API_KEY` (see [Authentication](#authentication)) and send it as `Authorization: Bearer <key>`. The API works like OpenAI's, with base URL `https://integrate.api.nvidia.com/v1`.
-- **Pick a model.** `meta/llama-3.3-70b-instruct` is the most reliable. `qwen/qwen3-next-80b-a3b-instruct` and `meta/llama-3.1-8b-instruct` (fastest) also work.
+- **Pick a model.** Use `nvidia/nemotron-3.5-super-vl-120b-a12b` with reasoning off (`"chat_template_kwargs": {"enable_thinking": false}`) and `max_tokens` of about 512. With reasoning on, the token budget can run out before the answer, and `content` comes back empty. Models on the NVIDIA catalog are retired from time to time (a retired model returns HTTP 410), so test your model before a round.
 - **Stay under the rate limit.** The free account allows **40 requests a minute**. There are about 90 notes per round, at most about 15 a minute, so one call per note is fine. **Never call the model once per swipe.**
 - **Ask for JSON**, such as `{"is_travel": true, "city": "Phoenix", "start": "2030-01-06", "end": "2030-01-10"}`. Include the note's `event_time` so the model can work out "today" or "Sunday". Check the reply, and retry or skip if it's malformed. Don't let one bad reply crash your consumer.
 - **Don't make swipes wait.** A call takes seconds and can fail. Call the model asynchronously or from a separate consumer, and decide what to do with a pattern 1 alert while its card's note is still being processed.
