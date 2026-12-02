@@ -391,7 +391,7 @@ def run():
     producer = make_producer(app)
     threading.Thread(target=reporter, daemon=True).start()
     threading.Thread(target=run_thread, args=("alert sender", AlertSender(log).run), daemon=True).start()
-    threading.Thread(target=run_thread, args=("note parser", NoteParser(log).run), daemon=True).start()
+    # threading.Thread(target=run_thread, args=("note parser", NoteParser(log).run), daemon=True).start()
     log(f"consuming {TOPIC_NAME} from {KAFKA_BROKER}")
 
     with app.get_consumer() as consumer:
