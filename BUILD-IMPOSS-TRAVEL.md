@@ -1,23 +1,5 @@
 # Build Guide: Pattern 1, Impossible Travel
 
-These are instructions for a Claude Code session that builds the pattern 1 detector, the alert sender, and the final `/submit`, starting from a blank `consumer/main.py`.
-
-## How To Use This Guide (For Claude)
-
-- Follow `CLAUDE.md`: plan first, work one step at a time, and wait for the developer's approval before writing code.
-- Each step has a **Decide** table. Before coding that step, ask the developer each question, show the options, and offer the **Default** as a suggestion. Use whatever they choose, even when it differs from the default, and adjust later steps to fit.
-- At the end of each step, explain what changed and give the developer the **Verify** check to run. Do not start the next step until it passes.
-- Start from the listed references and say which one you are using. Say so when you write something no reference covers.
-- Never hard-code `card_id`s, seeds, or counts from practice rounds. Never print or log `WS_TOKEN` or `NVIDIA_API_KEY`.
-- Record the decisions in a short `## Decisions Made` table at the bottom of this file as you go.
-
-## Starting Point
-
-- The stack already exists: `docker-compose.yml`, `producer/` (writes every message to topic `swipes`, key = `card_id`), Redpanda, Redis, and a `consumer` service that mounts `./logs`.
-- The `consumer` service already receives `KAFKA_BROKER`, `REDIS_HOST`, `REDIS_PORT`, `GRADER_URL`, `WS_TOKEN` and `NVIDIA_API_KEY` (optional). Read them with `os.environ`.
-- `consumer/requirements.txt` lists `quixstreams`, `redis` and `httpx`.
-- `consumer/main.py` is empty.
-- To reset between practice rounds, run `docker compose down -v && docker compose up`.
 
 ## Components
 
@@ -40,6 +22,27 @@ These are instructions for a Claude Code session that builds the pattern 1 detec
 - **Neighbor lookup**: finds the swipes just before and just after the new one, so late swipes are handled.
 - **Speed rule**: distance ÷ Δt; flags pairs over 900 km/h, or Δt = 0 with distance > 0.
 - **Note parser (optional)**: uses an LLM to turn cardholder notes into a city and dates, so shared cards are excused.
+
+
+These are instructions for a Claude Code session that builds the pattern 1 detector, the alert sender, and the final `/submit`, starting from a blank `consumer/main.py`.
+
+## How To Use This Guide (For Claude)
+
+- Follow `CLAUDE.md`: plan first, work one step at a time, and wait for the developer's approval before writing code.
+- Each step has a **Decide** table. Before coding that step, ask the developer each question, show the options, and offer the **Default** as a suggestion. Use whatever they choose, even when it differs from the default, and adjust later steps to fit.
+- At the end of each step, explain what changed and give the developer the **Verify** check to run. Do not start the next step until it passes.
+- Start from the listed references and say which one you are using. Say so when you write something no reference covers.
+- Never hard-code `card_id`s, seeds, or counts from practice rounds. Never print or log `WS_TOKEN` or `NVIDIA_API_KEY`.
+- Record the decisions in a short `## Decisions Made` table at the bottom of this file as you go.
+
+## Starting Point
+
+- The stack already exists: `docker-compose.yml`, `producer/` (writes every message to topic `swipes`, key = `card_id`), Redpanda, Redis, and a `consumer` service that mounts `./logs`.
+- The `consumer` service already receives `KAFKA_BROKER`, `REDIS_HOST`, `REDIS_PORT`, `GRADER_URL`, `WS_TOKEN` and `NVIDIA_API_KEY` (optional). Read them with `os.environ`.
+- `consumer/requirements.txt` lists `quixstreams`, `redis` and `httpx`.
+- `consumer/main.py` is empty.
+- To reset between practice rounds, run `docker compose down -v && docker compose up`.
+
 
 ## References
 
@@ -216,3 +219,105 @@ The README's suggested models (`meta/llama-3.3-70b-instruct` and others) now ret
 | Step | Question | Choice |
 |---|---|---|
 | | | |
+
+## Function Reference
+
+### `consumer/main.py`
+
+- **`log(msg)`** → `None`
+  - Timestamp the line.
+  - Print to stdout and append to `LOG_FILE` (under a lock).
+- **`reporter()`** → never returns
+  - Every `REPORT_EVERY` s, log all `stats` counts plus `held`.
+- **`to_ms(event_time)`** → `int` epoch ms
+  - Parse ISO string to milliseconds.
+- **`to_iso(ms)`** → `str` ISO time
+  - Format epoch ms as the stream's `...SSS Z` format.
+- **`nearest(candidates, swipe, before)`** → `(ms, txn_id)` or `None`
+  - Compare by `(event_time, txn_id)`.
+  - Return the closest candidate before (or after) the swipe.
+- **`drop_duplicates(r, swipes)`** → `list` of new swipes
+  - Pipeline `SET seen:{txn_id} NX EX`.
+  - Keep swipes where the set succeeded; count the rest as duplicates.
+- **`store_and_find_pairs(r, swipes)`** → `list` of `(card_id, earlier, later)`
+  - `ZADD` to `travel:`, trim to `HISTORY_MS`, `GEOADD` to `geo:`, set TTLs.
+  - Fetch 3 neighbors on each side by score.
+  - Pick previous and next with `nearest()`; return unique pairs.
+- **`find_suspects(r, pairs)`** → `list` of suspect dicts
+  - Pipeline `GEODIST` per pair.
+  - Compute km/h; Δt = 0 with distance > 0 counts as infinite.
+  - Keep pairs over `MAX_SPEED_KMH`; report the later swipe.
+- **`check_notes(r, suspects)`** → `(ready, excused, held)`
+  - Fetch `notes:` and `note_pending:` per card.
+  - Hold suspects whose card has a pending note (up to `HOLD_SECS`).
+  - `GEODIST` note city to both swipes; excuse if within `NOTE_RADIUS_KM` and dates match.
+- **`log_excused(excused)`** → `None`
+  - Count and log one `EXCUSED` line per suspect.
+- **`decide(r, producer, suspects)`** → `None`
+  - Merge with `held_suspects`, run `check_notes()`.
+  - Save new held list, log excused, alert on the rest.
+- **`write_alert(producer, alert, key)`** → `None`
+  - Produce one JSON message to `fraud-alerts`.
+- **`report_new_suspects(r, producer, suspects)`** → `None`
+  - Sort by event time; `ZCOUNT alerts:` within ±`SUPPRESS_MS`.
+  - Also suppress against alerts accepted earlier in this batch.
+  - Record alert time, log `SUSPECTED`, write alert, flush producer.
+- **`finish_round(r, producer, eos)`** → `None`
+  - Wait until held suspects are decided.
+  - Write the `EOS` marker to `fraud-alerts` and flush.
+- **`process_batch(r, producer, messages)`** → `None`
+  - Handle `BOS` (save `round_id`) and `EOS`; keep in-person swipes.
+  - Dedup → store/pairs → suspects → `decide()`.
+  - Release held suspects if no new swipes; call `finish_round()` last on `EOS`.
+- **`run_thread(name, target)`** → `None`
+  - Run a helper thread; on crash, log traceback and `os._exit(1)`.
+- **`make_producer(app)`** → quixstreams producer
+  - Define `fraud-alerts` (1 partition, 1 h retention); return producer.
+- **`run()`** → never returns
+  - Connect Redis, build app and producer, start reporter, sender and note threads.
+  - Poll batches (`BATCH_SIZE` / `BATCH_WAIT`), skip bad JSON.
+  - Process batch, log and skip on error, store offsets per batch.
+
+### `consumer/alerts.py` (`AlertSender`)
+
+- **`__init__(self, log)`** → `None`
+  - Create one `httpx.Client` with the bearer token; init buffer and stats.
+- **`post(self, path, body)`** → `httpx.Response` or `None`
+  - POST JSON; retry on errors/5xx up to `POST_TRIES` with backoff.
+- **`send_buffer(self)`** → `None`
+  - Drop all if capped.
+  - POST alerts for one `round_id`; log reply, update stats.
+  - On 429, set `capped`.
+- **`send_if_due(self)`** → `None`
+  - Call `send_buffer()` if `POST_EVERY` s have passed.
+- **`finish_round(self, eos)`** → `None`
+  - Send remaining buffer, spacing POSTs; then `submit()`.
+- **`submit(self, eos)`** → `None`
+  - POST `round_id` and `events_received` to `/submit`.
+  - Save request and reply to `logs/submit-<round_id>-<time>.json`.
+- **`summary(self)`** → `str`
+  - Format sender stats for the log.
+- **`run(self)`** → never returns
+  - Consume `fraud-alerts` (group `alert-sender`).
+  - Buffer alerts; on `EOS` marker call `finish_round()`; send when due.
+
+### `consumer/notes.py` (`NoteParser`)
+
+- **`__init__(self, log)`** → `None`
+  - Create Redis client and `httpx.Client` with the API key.
+- **`ask_llm(self, note)`** → `str` reply text
+  - Wait `MIN_CALL_GAP` since last call.
+  - Build prompt with date context; POST to NVIDIA; raise on HTTP error.
+- **`validate(reply_text)`** (static) → `dict`, or raises `ValueError`
+  - Extract JSON; check `is_travel`, city, lat/lon, dates.
+  - Return a normalized result.
+- **`parse(self, note)`** → `(result, error)`
+  - Call `ask_llm()` + `validate()`, retry once; wait 5 s on 429.
+- **`store(self, note, result)`** → `None`
+  - `RPUSH notes:{card}`; `GEOADD` city as `note:{note_id}`; set TTLs.
+- **`handle(self, note)`** → `None`
+  - Set `note_pending:`, parse, store if travel, clear pending.
+  - Append to `notes-*.jsonl`; log one `NOTE` line.
+- **`run(self)`** → `None` if no API key, else never returns
+  - Consume `swipes` (group `note-parser`).
+  - Byte-check for `cardholder_note`, decode, `handle()`; store offsets.
