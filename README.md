@@ -1,6 +1,6 @@
 # DP3: Catch the Thieves :credit_card:
 
-A server streams a full day of credit card swipes from a fictional city, sped up to about 19 minutes. Hidden in that stream are four kinds of fraud: two you must catch, and two more for the last few points. Your job is to build a pipeline that catches them while the stream is running and reports each one to a grader.
+A server streams a full day of credit card swipes from a fictional city, sped up to about 19 minutes. Hidden in that stream are four kinds of fraud: two you must catch, and two more you can try for extra credit. Your job is to build a pipeline that catches them while the stream is running and reports each one to a grader.
 
 The fraud rules themselves are simple. The hard part is the data: it comes in fast (up to about 480 messages a second), some of it arrives late and out of order, some of it is sent twice, and you can't rewind the stream if you miss something.
 
@@ -61,7 +61,7 @@ Everything runs in Docker and starts with `docker compose up`. Details are in [W
 
 2. **Decide whether to work alone or with a partner, then get your token** (and an NVIDIA API key if you use the optional LLM). See [Working alone or in pairs](#working-alone-or-in-pairs) and [Authentication](#authentication).
 3. **Build the stack:** one or more detectors and an alert sender. A working producer is provided in `producer/`, and you may modify it. See [What to build](#what-to-build). Before you start, stop any other course stacks you have running (for example, run `docker compose down` in your `06_kafka` folder) to free up CPU and memory. `docker compose up` rebuilds your producer and consumer images each time, so code changes are always picked up.
-4. **Write the detectors.** Patterns 1 and 2 are required. Patterns 3 and 4 are optional and worth the last 5 points. See [Detecting fraud patterns 1–4](#detecting-fraud-patterns-14).
+4. **Write the detectors.** Patterns 1 and 2 are required. Patterns 3 and 4 are optional extra credit: one of them can earn 1 point toward your course grade. See [Detecting fraud patterns 1–4](#detecting-fraud-patterns-14).
 5. **Practice.** Run your stack against the practice stream as many times as you like. Each practice round tells you how you scored, and `GET /status` shows your score so far during the round. See [Submission](#submission).
 6. **Do your one graded run** against the production stream (change `WS_ENDPOINT` from `practice` to `production` in `docker-compose.yml`), no later than the round that starts at **11:40 pm Eastern on Wednesday, December 9**. You only get one.
 7. **Answer the Canvas questions and turn in your code.** See [Deliverables](#deliverables).
@@ -283,7 +283,7 @@ Your pipeline needs to handle at least **500 messages a second** (see [Things to
 
 # Detecting fraud patterns 1–4
 
-These four patterns are the only ones graded. **Patterns 1 and 2 are required** and worth 45 points. **Patterns 3 and 4 are optional** and worth 5 points together; you need them for full marks (see [Grading](#grading)). Each one has legitimate activity mixed in that looks similar. You're scored on precision (your alerts are real fraud) and recall (you caught the fraud in time), separately for each pattern. The two are combined into an **F1 score**, a number from 0 to 1 that is only high when precision and recall are both high. See [How you are scored](#how-you-are-scored).
+These four patterns are the only ones graded. **Patterns 1 and 2 are required** and worth 25 points each. **Patterns 3 and 4 are optional extra credit:** one of them can earn 1 point toward your course grade, separate from this project's 100 points (see [Grading](#grading)). Each one has legitimate activity mixed in that looks similar. You're scored on precision (your alerts are real fraud) and recall (you caught the fraud in time), separately for each pattern. The two are combined into an **F1 score**, a number from 0 to 1 that is only high when precision and recall are both high. See [How you are scored](#how-you-are-scored).
 
 ## Summary of detection rules
 
@@ -373,7 +373,7 @@ A thief checks that a stolen card works by making many tiny purchases in a short
 
 A thief makes one or two tiny test purchases, then, within minutes, a large purchase of something easy to resell.
 
-**Optional.** Patterns 3 and 4 together are worth 5 points (see [Grading](#grading)).
+**Optional extra credit.** Patterns 3 and 4 are worth 1 point toward your course grade, and only one of them counts (see [Grading](#grading)).
 
 | Step | Field | Rule |
 |---|---|---|
@@ -400,7 +400,7 @@ Pattern 2 also tracks tiny swipes per card, so consider sharing that history ins
 
 A compromised merchant terminal suddenly processes many **different** cards in a few minutes, far more than that merchant normally sees.
 
-**Optional.** Patterns 3 and 4 together are worth 5 points. This is the hardest pattern, so it has a lower bar: an F1 of **0.75** earns its full share (see [Grading](#grading)). A simple per-merchant baseline is enough to reach it.
+**Optional extra credit.** Patterns 3 and 4 are worth 1 point toward your course grade, and only one of them counts. This is the hardest pattern, so it has a lower bar: an F1 of **0.75** earns the full point (see [Grading](#grading)). A simple per-merchant baseline is enough to reach it.
 
 | Step | Field | Rule |
 |---|---|---|
@@ -462,13 +462,14 @@ Part C is graded partly on how closely your predictions match your actual scores
 
 4. *(Multiple choice, 0 points.)* How many patterns did your graded run detect?
    - 2 (patterns 1 and 2)
+   - 3 (patterns 1, 2 and either 3 or 4)
    - 4 (patterns 1–4)
 5. What was `EOS.total_events`, and what was your `events_received` (data messages received from the WebSocket, duplicates included)? If they differ, where was data lost (WebSocket, producer, Kafka or consumer), and how do you know?
 6. How many alerts did you submit for each pattern you implemented?
 
 **Part C: Predictions**
 
-7. Predict your **precision** and **recall** for each pattern you implemented (four numbers for patterns 1 and 2, eight if you did all four). For each value below 0.95, explain the specific mechanism you expect to cause it.
+7. Predict your **precision** and **recall** for each pattern you implemented (two numbers per pattern: four for patterns 1 and 2, more if you did 3 or 4). For each value below 0.95, explain the specific mechanism you expect to cause it.
 8. Which of the patterns you implemented do you expect to be your weakest? Describe one specific case or kind of swipe sequence your code would get wrong, and why.
 
 ### 3. Code repository
@@ -488,10 +489,19 @@ The project is worth 100 points.
 
 | Item | Points | How It Is Measured |
 |---|---|---|
-| Detection accuracy, patterns 1 and 2 (required) | 45 | 22.5 per pattern: 22.5 × F1 ÷ 0.90, capped at 22.5. An F1 of 0.90 or higher earns full credit. See [How you are scored](#how-you-are-scored) for how F1 is computed. |
-| Detection accuracy, patterns 3 and 4 (optional) | 5 | 2.5 per pattern, capped at 2.5. Pattern 3: 2.5 × F1 ÷ 0.90. Pattern 4: 2.5 × F1 ÷ 0.75, so an F1 of 0.75 or higher earns full credit. |
-| Capture all events | 5 | your `events_received` equals `EOS.total_events` |
-| On-time final submission | 5 | your first `/submit` after `EOS` arrives within 60 seconds; late or missing earns 0 |
+| Pattern 1: impossible travel (required) | 25 | 25 × F1 ÷ 0.90, capped at 25. An F1 of 0.90 or higher earns full credit. See [How you are scored](#how-you-are-scored) for how F1 is computed. |
+| Pattern 2: card testing (required) | 25 | same as pattern 1 |
+| Capture all events | 5 | 5 if your `events_received` equals `EOS.total_events`; 3 if any are missing |
+| On-time final submission | 5 | 5 if your first `/submit` after `EOS` arrives within 60 seconds; 3 if it is late or missing |
+
+**Extra credit: pattern 3 or 4 (1 course point, outside the 100)**
+
+Implement pattern 3 or pattern 4 for up to 1 extra point toward your overall course grade. Only one pattern counts; if you implement both, the higher one is used.
+
+| Pattern | Course Points | How It Is Measured |
+|---|---|---|
+| 3. Test then cash-out | 1 | 1 × F1 ÷ 0.90, capped at 1 |
+| 4. Merchant burst | 1 | 1 × F1 ÷ 0.75, capped at 1 |
 
 **Code repository (20)**
 
@@ -604,7 +614,7 @@ After `EOS`, wait for your detectors to finish, send any remaining alerts to `/a
 
 - `events_received` is the number of data messages (swipes and notes, duplicates included) your producer got from the WebSocket and wrote to Kafka. The provided producer adds it to the `EOS` message as `events_received`. It should equal `EOS.total_events`. If it doesn't, you lost data.
 - Don't put alerts in this message.
-- **Send it within 60 seconds of `EOS`.** For your graded run, that's worth 5 points. Being late doesn't change your accuracy score.
+- **Send it within 60 seconds of `EOS`.** For your graded run, that's worth 5 points (3 if late or missing). Being late doesn't change your accuracy score.
 - **Production allows only one `/submit`.** Later ones get HTTP 409, so send all your alerts first. (If a retry of your `/submit` gets a 409, your earlier attempt went through.) Practice allows as many as you like.
 
 For a practice round, the reply includes your score:
@@ -721,6 +731,6 @@ Two simulated hours can be as long as 3 real minutes early in the round, or as s
 | recall | cases caught on time ÷ cases planted |
 | F1 | 2 × precision × recall ÷ (precision + recall); 0 if you sent no alerts or caught nothing |
 
-Your **round score** is the average of the four F1 values, from 0 to 1. If you skip patterns 3 and 4, it can't go above 0.5, so read the per-pattern F1 values instead. Each pattern counts the same, no matter how many cases it has. Alerting on everything gets high recall but terrible precision; being too cautious does the opposite. [Grading](#grading) explains how F1 turns into points.
+Your **round score** in the grader's reply is the average of the four F1 values, from 0 to 1. It is a practice aid, not your grade: if you skip patterns 3 and 4, it can't go above 0.5, so read the per-pattern F1 values instead. Each pattern counts the same, no matter how many cases it has. Alerting on everything gets high recall but terrible precision; being too cautious does the opposite. [Grading](#grading) explains how F1 turns into points.
 
 **Your production score will differ from practice.** Every round has different cards, merchants and timing, and production also has different counts (see [Practice vs. production](#stream--endpoint-details)). Run several practice rounds and look at the range of scores, not just your best one. Rules tuned too tightly to practice data tend to do worse in production.
