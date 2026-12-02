@@ -428,7 +428,7 @@ A compromised merchant terminal suddenly processes many **different** cards in a
 | # | Deliverable | When |
 |---|---|---|
 | 1 | **Graded-run alerts and submission** (automatic, from your stack) | alerts during the round; final submission within 60 seconds of the graded round's `EOS` |
-| 2 | **Canvas questions** (8 questions, 2 of them ungraded) | after the graded run, by the deadline announced in class |
+| 2 | **Canvas questions** (7 questions, 2 of them ungraded) | after the graded run, by the deadline announced in class |
 | 3 | **Code repository** | with your Canvas answers |
 
 ### 1. Graded-run submission
@@ -460,17 +460,16 @@ Part C is graded partly on how closely your predictions match your actual scores
 
 **Part B: Your graded run (from your logs)**
 
-4. *(Multiple choice, 0 points.)* How many patterns did your graded run detect?
-   - 2 (patterns 1 and 2)
-   - 3 (patterns 1, 2 and either 3 or 4)
-   - 4 (patterns 1–4)
+4. *(Multiple choice, 0 points.)* Which patterns did your graded run detect?
+   - Patterns 1 and 2
+   - Patterns 1, 2, and 3
+   - Patterns 1, 2, and 4
 5. What was `EOS.total_events`, and what was your `events_received` (data messages received from the WebSocket, duplicates included)? If they differ, where was data lost (WebSocket, producer, Kafka or consumer), and how do you know?
 6. How many alerts did you submit for each pattern you implemented?
 
 **Part C: Predictions**
 
-7. Predict your **precision** and **recall** for each pattern you implemented (two numbers per pattern: four for patterns 1 and 2, more if you did 3 or 4). For each value below 0.95, explain the specific mechanism you expect to cause it.
-8. Which of the patterns you implemented do you expect to be your weakest? Describe one specific case or kind of swipe sequence your code would get wrong, and why.
+7. Predict your **precision** and **recall** for each pattern you implemented (two numbers per pattern: four for patterns 1 and 2, and two more if you did pattern 3 or 4). For each value below 0.95, explain the specific mechanism you expect to cause it.
 
 ### 3. Code repository
 
@@ -519,11 +518,10 @@ Implement pattern 3 or pattern 4 for up to 1 extra point toward your overall cou
 |---|---|
 | 1. Alone or with a partner | 0 |
 | 3. Your design (Part A) | 8 |
-| 4. How many patterns your graded run detected | 0 |
-| 5. `EOS.total_events` and `events_received` (Part B) | 3 |
-| 6. Alerts submitted per pattern (Part B) | 3 |
-| 7. Precision and recall predictions (Part C) | 3 |
-| 8. Your weakest pattern (Part C) | 3 |
+| 4. Which patterns your graded run detected | 0 |
+| 5. `EOS.total_events` and `events_received` (Part B) | 4 |
+| 6. Alerts submitted per pattern (Part B) | 4 |
+| 7. Precision and recall predictions (Part C) | 4 |
 
 Part B answers are checked against the server's records of your run. Question 7 is graded partly on how close your predictions are to your actual scores.
 
