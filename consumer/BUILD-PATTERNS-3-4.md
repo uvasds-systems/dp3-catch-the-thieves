@@ -82,3 +82,4 @@ Notes and decisions for the pattern 3 (test then cash-out) and pattern 4 (mercha
 | 20261205T090000Z | 1.0 (107/107, 0 FP) | 1.0 (107/107, 0 FP) | pattern 1 0.915 (20 FP), HTTP 429 on 29 of 90 note parses; pattern 2 1.0; submit 9.1 s after EOS |
 | 20261205T092000Z | 1.0 (107/107, 0 FP) | 1.0 (107/107, 0 FP) | pattern 1 0.956 (10 FP), HTTP 429 on 29 of 90 note parses; pattern 2 1.0; submit 8.8 s after EOS |
 | 20261205T094000Z | 1.0 (107/107, 0 FP) | 1.0 (107/107, 0 FP) | pattern 1 0.907 (22 FP), HTTP 429 on 23 of 90 note parses; pattern 2 1.0; submit 5.9 s after EOS |
+| 20261205T142000Z | 1.0 (107/107, 0 FP) | 1.0 (107/107, 0 FP) | first run with the regex note fallback (`BUILD-NOTES-LLM.md`): HTTP 429 on 27 of 90 notes, all 27 parsed by regex; all four patterns 1.0 |

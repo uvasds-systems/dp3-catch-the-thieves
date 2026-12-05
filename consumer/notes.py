@@ -7,7 +7,9 @@ explains travel (who, which city, which dates). Results go to Redis for the impo
   09_llm/nvidia-endpoint.py), model nvidia/nemotron-3.5-super-vl-120b-a12b, temperature 0,
   reasoning ("thinking") turned off so the reply is just the JSON.
 - One call per note, never per swipe. Calls are spaced MIN_CALL_GAP seconds apart (limit: 40/min).
-- A malformed reply or failed call is retried once, then the note is skipped.
+- A malformed reply or failed call is retried once. If the LLM still has no answer, or is rate
+  limited (HTTP 429), the note goes to a regex fallback (regex_parse) that knows the note
+  templates and a small table of cities; a note it cannot read is skipped.
 - Every note and its parsed result is appended to logs/notes-<timestamp>.jsonl.
 
 Redis keys written:
@@ -21,7 +23,7 @@ import json
 import os
 import re
 import time
-from datetime import datetime
+from datetime import date, datetime, timedelta
 
 import httpx
 import redis
@@ -63,6 +65,80 @@ Reply with exactly this JSON shape:
 lat/lon are the approximate coordinates of the city. If the note gives only one date, use it for
 both start and end. If the note is not about the card being used in another city, set is_travel to
 false and everything else to null."""
+
+
+# ---------- Regex fallback ----------
+# Used when the LLM is rate limited or fails. Cities: the ones seen in practice-round notes.
+CITIES = {
+    "Boston": (42.3601, -71.0589), "Chicago": (41.8781, -87.6298), "Denver": (39.7392, -104.9903),
+    "Houston": (29.7604, -95.3698), "London": (51.5074, -0.1278), "Los Angeles": (34.0522, -118.2437),
+    "Mexico City": (19.4326, -99.1332), "Miami": (25.7617, -80.1918), "Montreal": (45.5017, -73.5673),
+    "New York": (40.7128, -74.0060), "Phoenix": (33.4484, -112.0740), "Seattle": (47.6062, -122.3321),
+}
+MONTHS = {m: i + 1 for i, m in enumerate(
+    ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"])}
+WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+MON = r"(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*"  # "Sep" or "September"
+DAY_NAME = r"(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)"
+
+
+def next_weekday(today, name):
+    """The next date (after today) that falls on the named weekday."""
+    ahead = (WEEKDAYS.index(name) - today.weekday()) % 7
+    return today + timedelta(days=ahead or 7)
+
+
+def next_day_of_month(today, day):
+    """The first date on or after today whose day of the month is `day` ("until the 31st")."""
+    d = today
+    for _ in range(62):
+        if d.day == day:
+            return d
+        d += timedelta(days=1)
+    raise ValueError("no such day of month")
+
+
+def month_day(today, month, day):
+    """A date with no year: this year, or next year if that is more than 2 months ago (a December note
+    about "Jan 9" means next January)."""
+    d = date(today.year, month, day)
+    return d.replace(year=d.year + 1) if d < today - timedelta(days=60) else d
+
+
+def note_dates(text, today):
+    """Find the travel dates in a note. Returns (start, end) dates, or raises ValueError."""
+    if m := re.search(r"(\d{1,2})/(\d{1,2})-(\d{1,2})/(\d{1,2})", text):           # 10/11-10/17
+        a, b, c, d = map(int, m.groups())
+        return month_day(today, a, b), month_day(today, c, d)
+    if m := re.search(rf"from {MON} (\d{{1,2}}) to {MON} (\d{{1,2}})", text):    # from Aug 24 to Aug 27
+        return month_day(today, MONTHS[m[1]], int(m[2])), month_day(today, MONTHS[m[3]], int(m[4]))
+    if m := re.search(rf"through {MON} (\d{{1,2}})", text):                         # through Jun 4
+        return today, month_day(today, MONTHS[m[1]], int(m[2]))
+    if m := re.search(rf"starting {MON} (\d{{1,2}})", text):                        # starting September 9
+        d = month_day(today, MONTHS[m[1]], int(m[2]))
+        return d, d
+    if m := re.search(r"until the (\d{1,2})(st|nd|rd|th)", text):                  # until the 31st
+        return today, next_day_of_month(today, int(m[1]))
+    if m := re.search(rf"(?:through|back) {DAY_NAME}", text):                      # through/back Sunday
+        return today, next_weekday(today, m[1])
+    if m := re.search(r"in about (\d+) weeks?", text):                              # in about 3 weeks
+        d = today + timedelta(weeks=int(m[1]))
+        return d, d
+    raise ValueError("no dates found")
+
+
+def regex_parse(note):
+    """Read a note without the LLM. Returns the same dict as NoteParser.validate, or raises ValueError."""
+    text = note["text"]
+    city = next((c for c in CITIES if re.search(rf"\b{c}\b", text)), None)
+    if city is None:
+        return {"is_travel": False}  # every travel note seen so far names a city in CITIES
+    start, end = note_dates(text, datetime.fromisoformat(note["event_time"]).date())
+    if end < start:  # e.g. from Dec 28 to Jan 3
+        end = end.replace(year=end.year + 1)
+    lat, lon = CITIES[city]
+    return {"is_travel": True, "city": city, "lat": lat, "lon": lon,
+            "start": start.isoformat(), "end": end.isoformat()}
 
 
 class NoteParser:
@@ -125,18 +201,27 @@ class NoteParser:
                 "start": start.isoformat(), "end": end.isoformat()}
 
     def parse(self, note):
-        """Ask the LLM, retrying once on a failed call or malformed reply. Returns (result, error)."""
+        """
+        Ask the LLM, retrying once on a failed call or malformed reply. If it is rate limited (429)
+        or still has no answer, use the regex fallback. Returns (result, error, source).
+
+        A 429 goes straight to the fallback, with no wait and retry: the detector holds this card's
+        suspects for only a few seconds while the note is pending.
+        """
         error = None
         for _ in range(LLM_TRIES):
             try:
-                return self.validate(self.ask_llm(note)), None
+                return self.validate(self.ask_llm(note)), None, LLM_MODEL
             except httpx.HTTPStatusError as e:
                 error = f"HTTP {e.response.status_code}"
                 if e.response.status_code == 429:
-                    time.sleep(5)  # rate limited: back off before the retry
+                    break
             except (httpx.HTTPError, ValueError, KeyError, json.JSONDecodeError) as e:
                 error = repr(e)
-        return None, error
+        try:
+            return regex_parse(note), None, f"regex (LLM: {error})"
+        except (ValueError, KeyError) as e:
+            return None, f"{error}; regex: {e!r}", "none"
 
     # ---------- Redis ----------
 
@@ -160,17 +245,19 @@ class NoteParser:
         self.r.set(f"note_pending:{card}", 1, ex=PENDING_TTL)
         started = time.time()
         try:
-            result, error = self.parse(note)
+            result, error, source = self.parse(note)
             if result and result["is_travel"]:
                 self.store(note, result)
         finally:
             self.r.delete(f"note_pending:{card}")
 
         record = {"note_id": note.get("note_id"), "card_id": card, "event_time": note.get("event_time"),
-                  "text": note.get("text"), "model": LLM_MODEL, "secs": round(time.time() - started, 2),
+                  "text": note.get("text"), "model": source, "secs": round(time.time() - started, 2),
                   "result": result, "error": error}
         with open(NOTES_LOG, "a") as f:
             f.write(json.dumps(record) + "\n")
+        if source != LLM_MODEL:
+            self.log(f"NOTE {note.get('note_id')} card={card} parsed by {source}")
         if error:
             self.log(f"NOTE {note.get('note_id')} card={card} skipped: {error}")
         elif result["is_travel"]:
