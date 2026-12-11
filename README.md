@@ -4,6 +4,8 @@ A server streams a full day of credit card swipes from a fictional city, sped up
 
 The fraud rules themselves are simple. The hard part is the data: it comes in fast (up to about 480 messages a second), some of it arrives late and out of order, some of it is sent twice, and you can't rewind the stream if you miss something.
 
+> **Related repo:** the stream server and grader for this project are [nmagee/tractor-pull](https://github.com/nmagee/tractor-pull) (private; instructor only). The two repos go together: this one is the assignment, that one generates the stream and scores submissions.
+
 ## Contents
 
 - [DP3: Catch the Thieves :credit\_card:](#dp3-catch-the-thieves-credit_card)
